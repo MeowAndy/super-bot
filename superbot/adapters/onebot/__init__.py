@@ -1,0 +1,1 @@
+"""OneBot protocol adapters."""

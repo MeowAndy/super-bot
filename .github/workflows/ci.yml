@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  core:
+    name: Core / Python ${{ matrix.python-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        run: python -m pip install -e .
+
+      - name: Build wheel
+        run: python -m pip wheel . --wheel-dir "$env:RUNNER_TEMP\superbot-wheel"
+
+      - name: Upload built wheel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbot-wheel-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/superbot-wheel
+          if-no-files-found: ignore
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile modules
+        run: python -m compileall -q superbot tests tools
+
+      - name: Check control CLI
+        run: |
+          python -m superbot.cli --help
+          python -m superbot.cli run --help
+          python -m superbot.cli run --api-token ci-api-token --validate-config
+          python -m superbot --help
+          python -m superbot.control --help
+          python -m superbot.control --api-token ci-api-token --validate-config
+          python -m superbot.control --api-token ci-api-token --validate-config --strict-validate-config
+          python -m superbot.control --api-token ci-api-token --llm-decision-url http://127.0.0.1:9999/decide --validate-config
+          sb --help
+          sb run --help
+          sb run --api-token ci-api-token --validate-config
+          superbot-control --help
+          superbot-control --api-token ci-api-token --validate-config
+          superbot-control --api-token ci-api-token --validate-config --strict-validate-config
+          superbot-control --api-token ci-api-token --llm-decision-url http://127.0.0.1:9999/decide --validate-config
+
+      - name: Check sb run startup smoke
+        run: |
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse("127.0.0.1"), 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $stdout = Join-Path $env:RUNNER_TEMP "superbot-sb-run.stdout.txt"
+          $stderr = Join-Path $env:RUNNER_TEMP "superbot-sb-run.stderr.txt"
+          $proc = $null
+          try {
+            $proc = Start-Process -FilePath "sb" -ArgumentList @("run", "--api-token", "secret", "--host", "127.0.0.1", "--port", "$port", "--enable-task-orchestrator") -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $health = $null
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 250
+              if ($proc.HasExited) { break }
+              try {
+                $health = Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 2
+                if ($health.ok -eq $true) { break }
+              } catch {}
+            }
+            if ($health.ok -ne $true) {
+              Write-Host "sb run did not become healthy on port $port"
+              if (Test-Path $stdout) { Get-Content $stdout }
+              if (Test-Path $stderr) { Get-Content $stderr }
+              exit 1
+            }
+            $status = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/status" -Headers @{"X-SuperBot-Token" = "secret"} -TimeoutSec 2
+            if ($status.ok -ne $true) {
+              Write-Host "authenticated /api/status did not return ok"
+              exit 1
+            }
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force
+              Wait-Process -Id $proc.Id -Timeout 5 -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Upload sb run smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sb-run-smoke-${{ matrix.python-version }}
+          path: |
+            ${{ runner.temp }}/superbot-sb-run.stdout.txt
+            ${{ runner.temp }}/superbot-sb-run.stderr.txt
+          if-no-files-found: ignore
+
+      - name: Check production config gate
+        run: |
+          python -m superbot.control --validate-config --require-production-config
+          if ($LASTEXITCODE -ne 2) { exit 1 }
+          sb run --validate-config --require-production-config
+          if ($LASTEXITCODE -ne 2) { exit 1 }
+          superbot-control --validate-config --require-production-config
+          if ($LASTEXITCODE -ne 2) { exit 1 }
+          exit 0
+
+      - name: Check smoke CLI
+        run: |
+          python -m superbot.control.smoke --help
+          superbot-smoke --help
+
+      - name: Check acceptance and evidence capture CLIs
+        run: |
+          python -m superbot.control.production_acceptance --help
+          python -m superbot.control.external_evidence_capture --help
+          python -m superbot.control.lab_acceptance --help
+          python -m superbot.control.readiness --help
+          python tools\production_acceptance.py --help
+          python tools\capture_external_evidence.py --help
+          python tools\lab_acceptance.py --help
+          python tools\readiness.py --help
+          superbot-acceptance --help
+          superbot-capture-evidence --help
+          superbot-lab-acceptance --help
+          superbot-readiness --help
+
+  readiness:
+    name: Unified readiness gate
+    runs-on: windows-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run superbot-readiness
+        run: python -m superbot.control.readiness --output-dir "$env:RUNNER_TEMP\superbot-readiness" --timeout 600
+
+      - name: Upload readiness artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbot-readiness
+          path: ${{ runner.temp }}/superbot-readiness
+          if-no-files-found: ignore
+
+  onebot-websocket:
+    name: Optional OneBot WebSocket integration
+    runs-on: windows-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with WebSocket extra
+        run: python -m pip install -e ".[onebot-ws]"
+
+      - name: Run real WebSocket tests
+        run: >
+          python -m unittest
+          tests.test_core.CoreTests.test_onebot_reverse_ws_real_websockets_server_roundtrip_when_available
+          tests.test_core.CoreTests.test_control_smoke_onebot_ws_handshake_when_available
+          tests.test_core.CoreTests.test_control_smoke_onebot_ws_connection_visible_when_available
+          tests.test_core.CoreTests.test_control_smoke_onebot_ws_trace_expectation_when_available
+          -v

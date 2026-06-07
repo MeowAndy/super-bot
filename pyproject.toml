@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "super-bot"
+version = "0.1.0"
+description = "An async QQ bot orchestration framework for LLM-driven OneBot and plugin-framework dispatch."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "super-bot contributors" }
+]
+keywords = ["qq", "bot", "framework", "asyncio", "onebot"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: AsyncIO",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.scripts]
+sb = "superbot.cli:main"
+superbot-acceptance = "superbot.control.production_acceptance:main"
+superbot-control = "superbot.control.__main__:main"
+superbot-capture-evidence = "superbot.control.external_evidence_capture:main"
+superbot-evidence = "superbot.control.evidence:main"
+superbot-lab-acceptance = "superbot.control.lab_acceptance:main"
+superbot-readiness = "superbot.control.readiness:main"
+superbot-smoke = "superbot.control.smoke:main"
+
+[project.optional-dependencies]
+onebot-ws = ["websockets>=12"]
+
+[tool.setuptools.packages.find]
+include = ["superbot*"]
